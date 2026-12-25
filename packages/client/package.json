@@ -3,12 +3,12 @@
   "version": "0.2.4",
   "description": "Phone/browser side of the relay-e2e/v1 tunnel: E2E client + fetch/WebSocket over the tunnel",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
     }
   },
   "files": [

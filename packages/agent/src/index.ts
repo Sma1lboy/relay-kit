@@ -8,8 +8,8 @@
 
 import WebSocket from "ws";
 import { HttpsProxyAgent } from "https-proxy-agent";
-import { E2E_PATH, E2ESession, deriveRoutingToken, sha256Hex } from "@hsinsekai-nanami/core";
-import type { AgentFrame, ClientFrame } from "@hsinsekai-nanami/core";
+import { E2E_PATH, deriveRoutingToken, sha256Hex } from "@hsinsekai-nanami/core";
+import type { AgentFrame } from "@hsinsekai-nanami/core";
 import { E2EResponder } from "./responder.ts";
 
 export type RelayAgentState = "stopped" | "connecting" | "connected" | "error" | "replaced";

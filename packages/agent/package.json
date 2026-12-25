@@ -3,12 +3,12 @@
   "version": "0.2.4",
   "description": "Desktop-side relay agent: outbound WS to the relay, tunnels HTTP/WS frames to a local port",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
     }
   },
   "engines": {
@@ -38,6 +38,9 @@
     "@hsinsekai-nanami/core": "^0.2.2",
     "https-proxy-agent": "^9.1.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
   },
   "license": "MIT"
 }
