@@ -88,6 +88,10 @@ const BASE_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
 const HEARTBEAT_MS = 15_000;
 const BACKPRESSURE_BYTES = 16 * 1024 * 1024;
+const WINDOW_MIN_BYTES = 512 * 1024;
+const WINDOW_MAX_BYTES = 8 * 1024 * 1024;
+const MISSED_MOST = 4;
+const MARK_EVERY_BYTES = 64 * 1024;
 const CHUNK_SIZE = 32_768;
 
 function fmtDuration(ms: number): string {
@@ -117,6 +121,11 @@ export class RelayAgent {
   #httpAborts = new Map<string, AbortController>();
   #localSockets = new Map<string, WebSocket>();
   #responders = new Map<string, E2EResponder>();
+  #tunnelTurn: Promise<unknown> = Promise.resolve();
+  #sentBytes = 0;
+  #markedBytes = 0;
+  #arrivedBytes = 0;
+  #windowBytes = WINDOW_MIN_BYTES;
   #attempt = 0; // 1-based; reset after a successful connect and on explicit reconnect()
   #connectStartedAt: number | null = null;
   #lastWsError: string | null = null; // transport error message from the socket that just died
@@ -282,20 +291,24 @@ export class RelayAgent {
 
   #startHeartbeat(ws: WebSocket) {
     this.#stopHeartbeat();
-    let missed = false;
-    ws.on("pong", () => {
-      missed = false;
+    let missed = 0;
+    this.#sentBytes = this.#markedBytes = this.#arrivedBytes = 0;
+    this.#windowBytes = WINDOW_MIN_BYTES;
+    ws.on("pong", (data: Buffer) => {
+      if (this.#ws === ws && this.#arrived(String(data ?? ""))) missed = 0;
     });
     this.#heartbeatTimer = setInterval(() => {
       if (this.#ws === ws && ws.readyState === WebSocket.OPEN) {
-        if (missed) {
+        // a big message holds the pong back, so more unconfirmed data gets more time
+        const most = Math.min(MISSED_MOST, 1 + Math.floor((this.#sentBytes - this.#arrivedBytes) / WINDOW_MIN_BYTES));
+        if (missed >= most) {
           this.#diag({ type: "heartbeat-missed", lastedMs: this.#connectedAt ? Date.now() - this.#connectedAt : null });
           ws.terminate();
           return;
         }
-        missed = true;
+        missed++;
         try {
-          ws.ping();
+          this.#mark();
         } catch {}
       }
     }, HEARTBEAT_MS);
@@ -367,7 +380,44 @@ export class RelayAgent {
   }
 
   #send(frame: AgentFrame | { t: string; [k: string]: unknown }) {
-    if (this.#ws && this.#ws.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify(frame));
+    if (this.#ws && this.#ws.readyState === WebSocket.OPEN) this.#sendText(JSON.stringify(frame));
+  }
+
+  #sendText(text: string) {
+    this.#sentBytes += text.length;
+    this.#ws!.send(text);
+    if (this.#sentBytes - this.#markedBytes >= MARK_EVERY_BYTES) this.#mark();
+  }
+
+  // the pong names how much has arrived; bufferedAmount cannot, the system holds megabytes more
+  #mark() {
+    this.#markedBytes = this.#sentBytes;
+    this.#ws!.ping(`${this.#sentBytes} ${Math.round(performance.now())}`);
+  }
+
+  // a line that confirms quickly may hold more at once, a slow one less
+  #arrived(mark: string) {
+    const [bytes, sentAt] = mark ? mark.split(" ").map(Number) : [this.#markedBytes, NaN];
+    const took = performance.now() - sentAt;
+    if (bytes > this.#arrivedBytes) {
+      if (took < 1_000) this.#windowBytes = Math.min(WINDOW_MAX_BYTES, this.#windowBytes + bytes - this.#arrivedBytes);
+      else if (took > 2_000) this.#windowBytes = Math.max(WINDOW_MIN_BYTES, this.#windowBytes / 2);
+      this.#arrivedBytes = bytes;
+    }
+    return bytes >= 0;
+  }
+
+  // one line for all tunnels, so that many requests cannot all see the same free room
+  #inTurn(send: () => unknown) {
+    const turn = this.#tunnelTurn.then(() => this.#waitForRoom()).then(send);
+    this.#tunnelTurn = turn.catch(() => {});
+    return this.#tunnelTurn;
+  }
+
+  async #waitForRoom() {
+    while (this.#ws && this.#ws.readyState === WebSocket.OPEN && this.#sentBytes - this.#arrivedBytes > this.#windowBytes) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
   }
 
   async #waitForDrain() {
@@ -450,6 +500,7 @@ export class RelayAgent {
     const responder = new E2EResponder({
       code: this.#config.code,
       localPort: this.#config.localPort,
+      inTurn: (send) => this.#inTurn(send),
       send: (data) => {
         if (typeof data === "string") this.#send({ t: "wmsg", id, s: data });
         else this.#send({ t: "wmsg", id, b: Buffer.from(data).toString("base64") });

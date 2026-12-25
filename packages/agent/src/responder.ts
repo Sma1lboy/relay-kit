@@ -12,6 +12,8 @@ export interface E2EResponderOpts {
   code: string;
   localPort: number;
   send: (data: string | Uint8Array) => void;
+  /** Runs each send when its turn comes; the promise resolves once it was handed on. Default: at once. */
+  inTurn?: (send: () => unknown) => unknown;
   onError?: (message: string) => void;
 }
 
@@ -22,10 +24,12 @@ export class E2EResponder {
   #localSockets = new Map<string, WebSocket>();
   #destroyed = false;
   #sendRaw: (data: string | Uint8Array) => void;
+  #inTurn: (send: () => unknown) => unknown;
 
   constructor(opts: E2EResponderOpts) {
     this.#localPort = opts.localPort;
     this.#sendRaw = opts.send;
+    this.#inTurn = opts.inTurn ?? ((send) => send());
     this.#session = new E2ESession({
       role: "responder",
       code: opts.code,
@@ -59,7 +63,7 @@ export class E2EResponder {
   }
 
   #send(frame: ClientFrame | { t: string; [k: string]: unknown }) {
-    if (!this.#destroyed) void this.#session.sendFrame(frame);
+    if (!this.#destroyed) return this.#inTurn(() => (this.#destroyed ? undefined : this.#session.sendFrame(frame)));
   }
 
   #onInnerFrame(frame: any) {
@@ -134,9 +138,7 @@ export class E2EResponder {
           if (done) break;
           if (!this.#httpAborts.has(String(id))) return;
           for (let o = 0; o < value.length; o += CHUNK_SIZE) {
-            // Inside the E2E tunnel there is no direct socket backpressure signal;
-            // the outbound promise chain in E2ESession serializes sends.
-            this.#send({ t: "hchunk", id, b: Buffer.from(value.subarray(o, o + CHUNK_SIZE)).toString("base64") });
+            await this.#send({ t: "hchunk", id, b: Buffer.from(value.subarray(o, o + CHUNK_SIZE)).toString("base64") });
           }
         }
       }
